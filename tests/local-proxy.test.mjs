@@ -136,3 +136,19 @@ test('drains in-flight requests on shutdown, then closes', async () => {
   assert.equal(await (await pending).text(), 'done');
   assert.equal(server.listening, false);
 });
+test('retries a GET once when the upstream drops a reused keep-alive socket, never a POST', async () => {
+  const seen = new WeakMap();
+  const upstream = await listen(http.createServer((req, res) => {
+    const count = (seen.get(req.socket) ?? 0) + 1;
+    seen.set(req.socket, count);
+    // The second request on a socket hits it as the service closes it, like an Express idle timeout.
+    if (count > 1) { req.socket.destroy(); return; }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ method: req.method }));
+  }));
+  const proxy = await listen(createGatewayServer({ SPOTS_ORIGIN: upstream }));
+  assert.equal((await fetch(`${proxy}/spots/a/favorite/me`)).status, 200);
+  assert.equal((await fetch(`${proxy}/spots/a/favorite/me`)).status, 200);
+  // The pooled socket already served the retried GET; a POST on it is not replayed.
+  assert.equal((await fetch(`${proxy}/spots/a/favorite`, { method: 'POST', body: '{}' })).status, 502);
+});

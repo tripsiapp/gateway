@@ -28,6 +28,11 @@ import { pathToFileURL } from 'node:url';
 
 const PORT = Number(process.env.PORT) || 3080;
 
+// Upstream Express services close idle keep-alive sockets after 5 s. Drop ours first so the
+// gateway rarely reuses a socket the service is closing (that race surfaces as ECONNRESET 502s).
+const UPSTREAM_AGENT_OPTIONS = { keepAlive: true, timeout: 4_000 };
+const upstreamAgents = { http: new http.Agent(UPSTREAM_AGENT_OPTIONS), https: new https.Agent(UPSTREAM_AGENT_OPTIONS) };
+
 // Long-lived streams (feature flags SSE) must not hit the upstream idle timeout.
 const STREAM_PATHS = new Set(['/config/stream']);
 
@@ -172,40 +177,57 @@ function proxy(req, res, env) {
   const isStream = STREAM_PATHS.has(pathname);
   const upstreamIdleMs = isStream ? 0 : msFrom(env, 'GATEWAY_UPSTREAM_TIMEOUT_MS', 60_000);
 
-  const proxyReq = transport.request(
-    {
-      protocol: target.protocol,
-      hostname: target.hostname,
-      port: target.port || (isTls ? 443 : 80),
-      path: `${target.pathname}${target.search}`,
-      method: req.method,
-      headers,
-      timeout: upstreamIdleMs,
-    },
-    (proxyRes) => {
-      const outHeaders = copyHeaders(proxyRes.headers);
-      res.writeHead(proxyRes.statusCode || 502, outHeaders);
-      proxyRes.pipe(res);
-    },
-  );
+  // A bodiless GET/HEAD that fails on a reused keep-alive socket never reached the service
+  // handler, so it is safe to send once more on a fresh socket.
+  const retryable =
+    (req.method === 'GET' || req.method === 'HEAD') &&
+    !req.headers['transfer-encoding'] &&
+    (req.headers['content-length'] === undefined || req.headers['content-length'] === '0');
 
-  let timedOut = false;
-  proxyReq.on('timeout', () => {
-    timedOut = true;
-    proxyReq.destroy();
-  });
-
-  proxyReq.on('error', (err) => {
-    const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
-    console.error(
-      `[gateway] upstream ${match.envKey} ${timedOut ? 'timed out' : 'failed'}${code ? ` (${code})` : ''} (${req.method} ${pathname})`,
+  const send = (attempt) => {
+    const proxyReq = transport.request(
+      {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port || (isTls ? 443 : 80),
+        path: `${target.pathname}${target.search}`,
+        method: req.method,
+        headers,
+        timeout: upstreamIdleMs,
+        agent: isTls ? upstreamAgents.https : upstreamAgents.http,
+      },
+      (proxyRes) => {
+        const outHeaders = copyHeaders(proxyRes.headers);
+        res.writeHead(proxyRes.statusCode || 502, outHeaders);
+        proxyRes.pipe(res);
+      },
     );
-    if (res.headersSent) {
-      res.end();
-      return;
-    }
-    sendJson(res, timedOut ? 504 : 502, timedOut ? 'Gateway timeout' : 'Bad gateway');
-  });
+
+    let timedOut = false;
+    proxyReq.on('timeout', () => {
+      timedOut = true;
+      proxyReq.destroy();
+    });
+
+    proxyReq.on('error', (err) => {
+      const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+      if (attempt === 0 && retryable && !timedOut && proxyReq.reusedSocket && code === 'ECONNRESET' && !res.headersSent) {
+        send(1);
+        return;
+      }
+      console.error(
+        `[gateway] upstream ${match.envKey} ${timedOut ? 'timed out' : 'failed'}${code ? ` (${code})` : ''} (${req.method} ${pathname})`,
+      );
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      sendJson(res, timedOut ? 504 : 502, timedOut ? 'Gateway timeout' : 'Bad gateway');
+    });
+
+    if (attempt === 0) req.pipe(proxyReq);
+    else proxyReq.end();
+  };
 
   if (env.GATEWAY_ACCESS_LOG === '1') {
     const startedAt = process.hrtime.bigint();
@@ -216,7 +238,7 @@ function proxy(req, res, env) {
     });
   }
 
-  req.pipe(proxyReq);
+  send(0);
 }
 
 export function createGatewayServer(env = process.env) {
