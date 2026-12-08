@@ -29,8 +29,8 @@ A new service needs: a route in `vercel.json`, its `*_ORIGIN` in the Vercel proj
 
 ## Self-hosted (Docker)
 
-`Dockerfile` runs `scripts/local-proxy.mjs` as the production gateway (plan:
-`docs/plans/2026-11-20-vps-self-hosting-migration`). Behaviour that matters there:
+`Dockerfile` runs `scripts/local-proxy.mjs` as the production gateway (`api.tripsi.app` on NJ-B since
+2026-12-08; see the root repo's `docs/architecture/self-hosting.md`). Behaviour that matters there:
 
 - `x-forwarded-for` and `x-real-ip` are **overwritten** with `CF-Connecting-IP` (or the socket
   address). Services read the first XFF value, and Cloudflare only appends to what the client
