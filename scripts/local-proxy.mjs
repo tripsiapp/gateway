@@ -12,7 +12,9 @@
  *   /notifications     → NOTIFICATIONS_ORIGIN
  *   /posts             → POST_ORIGIN
  *   /stories           → STORIES_ORIGIN
+ *   /rewards           → REWARDS_ORIGIN
  *   /users             → USER_MANAGEMENT_ORIGIN
+ *   /commercial        → COMMERCIAL_API_ORIGIN
  *   /partners          → PARTNERS_API_ORIGIN
  *   /restaurants       → RESTAURANTS_ORIGIN
  *   /hotels            → HOTELS_ORIGIN
@@ -25,6 +27,25 @@ import https from 'node:https';
 import { pathToFileURL } from 'node:url';
 
 const PORT = Number(process.env.PORT) || 3080;
+
+// Upstream Express services close idle keep-alive sockets after 5 s. Drop ours first so the
+// gateway rarely reuses a socket the service is closing (that race surfaces as ECONNRESET 502s).
+const UPSTREAM_AGENT_OPTIONS = { keepAlive: true, timeout: 4_000 };
+const upstreamAgents = { http: new http.Agent(UPSTREAM_AGENT_OPTIONS), https: new https.Agent(UPSTREAM_AGENT_OPTIONS) };
+
+// Long-lived streams (feature flags SSE) must not hit the upstream idle timeout.
+const STREAM_PATHS = new Set(['/config/stream']);
+
+function msFrom(env, key, fallback) {
+  if (env[key] === undefined || String(env[key]).trim() === '') return fallback;
+  const value = Number(env[key]);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function sendJson(res, statusCode, message) {
+  res.writeHead(statusCode, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ message, statusCode }));
+}
 
 const HOP_BY_HOP = new Set([
   'connection',
@@ -50,7 +71,9 @@ const ROUTES = [
   ['/file', 'CDN_ORIGIN'],
   ['/posts', 'POST_ORIGIN'],
   ['/stories', 'STORIES_ORIGIN'],
+  ['/rewards', 'REWARDS_ORIGIN'],
   ['/users', 'USER_MANAGEMENT_ORIGIN'],
+  ['/commercial', 'COMMERCIAL_API_ORIGIN'],
   ['/partners', 'PARTNERS_API_ORIGIN'],
   ['/restaurants', 'RESTAURANTS_ORIGIN'],
   ['/hotels', 'HOTELS_ORIGIN'],
@@ -83,6 +106,12 @@ function copyHeaders(src) {
   return out;
 }
 
+function clientAddress(req) {
+  const cloudflare = req.headers['cf-connecting-ip'];
+  if (typeof cloudflare === 'string' && cloudflare.trim()) return cloudflare.trim();
+  return (req.socket.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+}
+
 function proxy(req, res, env) {
   const incoming = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = incoming.pathname;
@@ -104,7 +133,7 @@ function proxy(req, res, env) {
     }
     normalized = new URL(normalized.replace(/\\/g, '/').replace(/\/+/g, '/'), 'http://localhost').pathname;
   } catch { normalized = '/partners/internal'; }
-  if (/^\/(partners|restaurants|hotels)\/internal(?:\/|$)/i.test(normalized)) {
+  if (/^\/(partners|restaurants|hotels|commercial|stories|rewards)\/internal(?:\/|$)/i.test(normalized)) {
     res.writeHead(404, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ message: 'Not found', statusCode: 404 }));
     return;
@@ -116,14 +145,10 @@ function proxy(req, res, env) {
     res.end(JSON.stringify({ message: 'No gateway route for this path', statusCode: 404 }));
     return;
   }
+  // Clients get a generic 502; the variable name and cause stay in the gateway log.
   if (!match.origin) {
-    res.writeHead(502, { 'content-type': 'application/json' });
-    res.end(
-      JSON.stringify({
-        message: `${match.envKey} is not set`,
-        statusCode: 502,
-      }),
-    );
+    console.error(`[gateway] ${match.envKey} is not set (${req.method} ${pathname})`);
+    sendJson(res, 502, 'Bad gateway');
     return;
   }
 
@@ -131,8 +156,8 @@ function proxy(req, res, env) {
   try {
     target = new URL(`${pathname}${incoming.search}`, `${match.origin}/`);
   } catch {
-    res.writeHead(502, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ message: `Invalid ${match.envKey}`, statusCode: 502 }));
+    console.error(`[gateway] invalid ${match.envKey} (${req.method} ${pathname})`);
+    sendJson(res, 502, 'Bad gateway');
     return;
   }
 
@@ -140,50 +165,113 @@ function proxy(req, res, env) {
   const transport = isTls ? https : http;
   const headers = copyHeaders(req.headers);
   headers.host = target.host;
+  // The person's address for the services' rate limits, like Vercel's `x-real-ip`: Cloudflare's
+  // when the request came through the tunnel, else the socket's. What the client sent is replaced.
+  // `x-forwarded-for` is overwritten too (as Vercel does): services read its first value, and
+  // Cloudflare only appends to whatever the client sent.
+  const clientIp = clientAddress(req);
+  headers['x-real-ip'] = clientIp;
+  headers['x-forwarded-for'] = clientIp;
+  delete headers['x-tripsi-client-ip'];
 
-  const proxyReq = transport.request(
-    {
-      protocol: target.protocol,
-      hostname: target.hostname,
-      port: target.port || (isTls ? 443 : 80),
-      path: `${target.pathname}${target.search}`,
-      method: req.method,
-      headers,
-      timeout: 0,
-    },
-    (proxyRes) => {
-      const outHeaders = copyHeaders(proxyRes.headers);
-      res.writeHead(proxyRes.statusCode || 502, outHeaders);
-      proxyRes.pipe(res);
-    },
-  );
+  const isStream = STREAM_PATHS.has(pathname);
+  const upstreamIdleMs = isStream ? 0 : msFrom(env, 'GATEWAY_UPSTREAM_TIMEOUT_MS', 60_000);
 
-  proxyReq.on('timeout', () => {
-    proxyReq.destroy();
-  });
+  // A bodiless GET/HEAD that fails on a reused keep-alive socket never reached the service
+  // handler, so it is safe to send once more on a fresh socket.
+  const retryable =
+    (req.method === 'GET' || req.method === 'HEAD') &&
+    !req.headers['transfer-encoding'] &&
+    (req.headers['content-length'] === undefined || req.headers['content-length'] === '0');
 
-  proxyReq.on('error', (err) => {
-    if (res.headersSent) {
-      res.end();
-      return;
-    }
-    const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
-    res.writeHead(502, { 'content-type': 'application/json' });
-    res.end(
-      JSON.stringify({
-        message: `Upstream ${match.envKey} failed${code ? ` (${code})` : ''}`,
-        statusCode: 502,
-      }),
+  const send = (attempt) => {
+    const proxyReq = transport.request(
+      {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port || (isTls ? 443 : 80),
+        path: `${target.pathname}${target.search}`,
+        method: req.method,
+        headers,
+        timeout: upstreamIdleMs,
+        agent: isTls ? upstreamAgents.https : upstreamAgents.http,
+      },
+      (proxyRes) => {
+        const outHeaders = copyHeaders(proxyRes.headers);
+        res.writeHead(proxyRes.statusCode || 502, outHeaders);
+        proxyRes.pipe(res);
+      },
     );
-  });
 
-  req.pipe(proxyReq);
+    let timedOut = false;
+    proxyReq.on('timeout', () => {
+      timedOut = true;
+      proxyReq.destroy();
+    });
+
+    proxyReq.on('error', (err) => {
+      const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+      if (attempt === 0 && retryable && !timedOut && proxyReq.reusedSocket && code === 'ECONNRESET' && !res.headersSent) {
+        send(1);
+        return;
+      }
+      console.error(
+        `[gateway] upstream ${match.envKey} ${timedOut ? 'timed out' : 'failed'}${code ? ` (${code})` : ''} (${req.method} ${pathname})`,
+      );
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      sendJson(res, timedOut ? 504 : 502, timedOut ? 'Gateway timeout' : 'Bad gateway');
+    });
+
+    if (attempt === 0) req.pipe(proxyReq);
+    else proxyReq.end();
+  };
+
+  if (env.GATEWAY_ACCESS_LOG === '1') {
+    const startedAt = process.hrtime.bigint();
+    res.on('finish', () => {
+      const ms = Number(process.hrtime.bigint() - startedAt) / 1e6;
+      // Path only: query strings can carry signed URLs or tokens.
+      console.log(JSON.stringify({ method: req.method, path: pathname, status: res.statusCode, ms: Math.round(ms), upstream: match.envKey }));
+    });
+  }
+
+  send(0);
 }
 
 export function createGatewayServer(env = process.env) {
   const server = http.createServer((req, res) => proxy(req, res, env));
+  // No socket inactivity timeout: the flags SSE stays open. Requests are bounded instead by
+  // headers/request timeouts, and upstream calls by GATEWAY_UPSTREAM_TIMEOUT_MS.
   server.timeout = 0;
+  // Longer than the idle timeout of the proxy in front (Traefik: 90 s), so the gateway never
+  // closes a kept-alive connection the proxy is about to reuse (that race surfaces as 502s).
+  server.keepAliveTimeout = msFrom(env, 'GATEWAY_KEEPALIVE_TIMEOUT_MS', 95_000);
+  server.headersTimeout = Math.max(msFrom(env, 'GATEWAY_HEADERS_TIMEOUT_MS', 100_000), server.keepAliveTimeout + 1_000);
+  server.requestTimeout = msFrom(env, 'GATEWAY_REQUEST_TIMEOUT_MS', 120_000);
   return server;
+}
+
+/** Stops accepting connections and lets in-flight requests finish, up to `graceMs`. */
+export function shutdownGracefully(server, graceMs = 10_000) {
+  return new Promise((resolve) => {
+    const force = setTimeout(() => {
+      server.closeAllConnections();
+      resolve();
+    }, graceMs);
+    force.unref();
+    // Keep-alive connections turn idle after their last response; close them as they do.
+    const sweep = setInterval(() => server.closeIdleConnections(), 100);
+    sweep.unref();
+    server.close(() => {
+      clearTimeout(force);
+      clearInterval(sweep);
+      resolve();
+    });
+    server.closeIdleConnections();
+  });
 }
 
 // pm2 (QA) loads this file from its own container, so argv[1] is not the
@@ -191,7 +279,15 @@ export function createGatewayServer(env = process.env) {
 // a symlink (releases/gateway/current/...), while import.meta.url is resolved.
 const entry = process.env.pm_exec_path || process.argv[1];
 if (entry && import.meta.url === pathToFileURL(realpathSync(entry)).href) {
-  createGatewayServer().listen(PORT, '0.0.0.0', () => {
+  const server = createGatewayServer();
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`Local API gateway listening on http://127.0.0.1:${PORT}`);
   });
+  // Containers get SIGTERM on every redeploy; let in-flight requests finish first.
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    process.once(signal, () => {
+      console.log(`[gateway] ${signal}: draining connections`);
+      shutdownGracefully(server, msFrom(process.env, 'GATEWAY_SHUTDOWN_GRACE_MS', 10_000)).then(() => process.exit(0));
+    });
+  }
 }

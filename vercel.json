@@ -7,7 +7,7 @@
       "dest": "/api/health"
     },
     {
-      "src": "^/+(?:[pP][aA][rR][tT][nN][eE][rR][sS]|[rR][eE][sS][tT][aA][uU][rR][aA][nN][tT][sS]|[hH][oO][tT][eE][lL][sS])(?=/|%)(?:.*%.*|/+[iI][nN][tT][eE][rR][nN][aA][lL](?:/.*)?$|/{2,}.*)$",
+      "src": "^/+(?:[pP][aA][rR][tT][nN][eE][rR][sS]|[rR][eE][sS][tT][aA][uU][rR][aA][nN][tT][sS]|[hH][oO][tT][eE][lL][sS]|[cC][oO][mM][mM][eE][rR][cC][iI][aA][lL]|[sS][tT][oO][rR][iI][eE][sS]|[rR][eE][wW][aA][rR][dD][sS])(?=/|%)(?:.*%.*|/+[iI][nN][tT][eE][rR][nN][aA][lL](?:/.*)?$|/{2,}.*)$",
       "status": 404
     },
     {
@@ -41,9 +41,19 @@
       "env": ["STORIES_ORIGIN"]
     },
     {
+      "src": "^/rewards(?=/|$)(.*)$",
+      "dest": "${REWARDS_ORIGIN}/rewards$1",
+      "env": ["REWARDS_ORIGIN"]
+    },
+    {
       "src": "^/users(?=/|$)(.*)$",
       "dest": "${USER_MANAGEMENT_ORIGIN}/users$1",
       "env": ["USER_MANAGEMENT_ORIGIN"]
+    },
+    {
+      "src": "^/commercial(?=/|$)(.*)$",
+      "dest": "${COMMERCIAL_API_ORIGIN}/commercial$1",
+      "env": ["COMMERCIAL_API_ORIGIN"]
     },
     {
       "src": "^/partners(?=/|$)(.*)$",
