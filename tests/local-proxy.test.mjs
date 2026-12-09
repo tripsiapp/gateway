@@ -2,7 +2,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
-import { createGatewayServer, shutdownGracefully } from '../scripts/local-proxy.mjs';
+import { clientOrigin, createGatewayServer, shutdownGracefully } from '../scripts/local-proxy.mjs';
 
 const servers = [];
 let gateway;
@@ -151,4 +151,25 @@ test('retries a GET once when the upstream drops a reused keep-alive socket, nev
   assert.equal((await fetch(`${proxy}/spots/a/favorite/me`)).status, 200);
   // The pooled socket already served the retried GET; a POST on it is not replayed.
   assert.equal((await fetch(`${proxy}/spots/a/favorite`, { method: 'POST', body: '{}' })).status, 502);
+});
+test('believes Cloudflare\'s client headers only when the request reached the gateway from Cloudflare', () => {
+  const req = (remoteAddress, headers) => ({ socket: { remoteAddress }, headers });
+  // Cloudflare tunnel on the same host (QA) or local development.
+  assert.deepEqual(clientOrigin(req('127.0.0.1', { 'cf-connecting-ip': '203.0.113.9' })), { ip: '203.0.113.9', viaCloudflare: true });
+  // VPS: Cloudflare -> Traefik (private network) -> gateway; Traefik appends the Cloudflare edge address.
+  assert.deepEqual(
+    clientOrigin(req('::ffff:172.30.0.5', { 'x-forwarded-for': '6.6.6.6, 162.158.10.1', 'cf-connecting-ip': '203.0.113.9' })),
+    { ip: '203.0.113.9', viaCloudflare: true },
+  );
+  // Straight to the origin IP through Traefik: made-up Cloudflare headers are ignored.
+  assert.deepEqual(
+    clientOrigin(req('172.30.0.5', { 'x-forwarded-for': '198.51.100.7', 'cf-connecting-ip': '1.2.3.4' })),
+    { ip: '198.51.100.7', viaCloudflare: false },
+  );
+  // Straight to the gateway from the Internet.
+  assert.deepEqual(clientOrigin(req('198.51.100.7', { 'cf-connecting-ip': '1.2.3.4' })), { ip: '198.51.100.7', viaCloudflare: false });
+  // A Cloudflare edge connecting directly, and IPv6 ranges.
+  assert.deepEqual(clientOrigin(req('2606:4700::1', { 'cf-connecting-ip': '2001:db8::5' })), { ip: '2001:db8::5', viaCloudflare: true });
+  // A header that is not an address is never used.
+  assert.deepEqual(clientOrigin(req('104.16.0.1', { 'cf-connecting-ip': 'not-an-ip' })), { ip: '104.16.0.1', viaCloudflare: false });
 });
