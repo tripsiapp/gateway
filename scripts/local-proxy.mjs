@@ -24,6 +24,7 @@
 import { realpathSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 
 const PORT = Number(process.env.PORT) || 3080;
@@ -106,10 +107,57 @@ function copyHeaders(src) {
   return out;
 }
 
-function clientAddress(req) {
-  const cloudflare = req.headers['cf-connecting-ip'];
-  if (typeof cloudflare === 'string' && cloudflare.trim()) return cloudflare.trim();
-  return (req.socket.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+// https://www.cloudflare.com/ips-v4 and /ips-v6 (2026-12-05).
+const CLOUDFLARE_RANGES = [
+  '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18',
+  '108.162.192.0/18', '190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17',
+  '162.158.0.0/15', '104.16.0.0/13', '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+  '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32',
+  '2a06:98c0::/29', '2c0f:f248::/32',
+];
+// Our own reverse proxy (Traefik on the VPS) reaches the gateway from a private network.
+const PRIVATE_RANGES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
+
+function blockList(ranges) {
+  const list = new net.BlockList();
+  for (const range of ranges) {
+    const [address, prefix] = range.split('/');
+    list.addSubnet(address, Number(prefix), net.isIPv6(address) ? 'ipv6' : 'ipv4');
+  }
+  return list;
+}
+const cloudflareNets = blockList(CLOUDFLARE_RANGES);
+const privateNets = blockList(PRIVATE_RANGES);
+
+function inNets(list, ip) {
+  const family = net.isIP(ip);
+  return family !== 0 && list.check(ip, family === 6 ? 'ipv6' : 'ipv4');
+}
+
+const CLOUDFLARE_CLIENT_HEADERS = ['cf-connecting-ip', 'cf-ipcountry', 'true-client-ip'];
+
+/**
+ * The person's address, and whether Cloudflare's client headers can be believed.
+ * - Loopback peer: the Cloudflare tunnel on the same host (QA) or local development.
+ * - Private peer: our reverse proxy (Traefik); the hop before it is the last `x-forwarded-for`
+ *   value, which Traefik sets itself for untrusted sources.
+ * - `cf-connecting-ip` / `cf-ipcountry` count only when that hop is a Cloudflare address, so a
+ *   request sent straight to the origin cannot pick its own IP (rate limits) or country (flags).
+ */
+export function clientOrigin(req) {
+  let peer = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  const header = req.headers['cf-connecting-ip'];
+  const cloudflareIp = typeof header === 'string' && net.isIP(header.trim()) ? header.trim() : '';
+  if (peer === '::1' || peer.startsWith('127.')) {
+    return { ip: cloudflareIp || peer, viaCloudflare: true };
+  }
+  if (inNets(privateNets, peer)) {
+    const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',').map((v) => v.trim()).filter(Boolean);
+    const hop = forwarded[forwarded.length - 1];
+    if (hop && net.isIP(hop)) peer = hop;
+  }
+  if (cloudflareIp && inNets(cloudflareNets, peer)) return { ip: cloudflareIp, viaCloudflare: true };
+  return { ip: peer || 'unknown', viaCloudflare: false };
 }
 
 function proxy(req, res, env) {
@@ -166,13 +214,16 @@ function proxy(req, res, env) {
   const headers = copyHeaders(req.headers);
   headers.host = target.host;
   // The person's address for the services' rate limits, like Vercel's `x-real-ip`: Cloudflare's
-  // when the request came through the tunnel, else the socket's. What the client sent is replaced.
-  // `x-forwarded-for` is overwritten too (as Vercel does): services read its first value, and
-  // Cloudflare only appends to whatever the client sent.
-  const clientIp = clientAddress(req);
-  headers['x-real-ip'] = clientIp;
-  headers['x-forwarded-for'] = clientIp;
+  // when the request really came through Cloudflare, else the connecting address. What the client
+  // sent is replaced. `x-forwarded-for` is overwritten too (as Vercel does): services read its
+  // first value, and Cloudflare only appends to whatever the client sent.
+  const origin = clientOrigin(req);
+  headers['x-real-ip'] = origin.ip;
+  headers['x-forwarded-for'] = origin.ip;
   delete headers['x-tripsi-client-ip'];
+  if (!origin.viaCloudflare) {
+    for (const name of CLOUDFLARE_CLIENT_HEADERS) delete headers[name];
+  }
 
   const isStream = STREAM_PATHS.has(pathname);
   const upstreamIdleMs = isStream ? 0 : msFrom(env, 'GATEWAY_UPSTREAM_TIMEOUT_MS', 60_000);
