@@ -4,7 +4,7 @@
 FROM node:24-alpine
 ENV NODE_ENV=production PORT=3080
 WORKDIR /app
-COPY --chown=node:node scripts/local-proxy.mjs ./scripts/local-proxy.mjs
+COPY --chown=node:node scripts/local-proxy.mjs scripts/viewer-geo.mjs ./scripts/
 USER node
 EXPOSE 3080
 HEALTHCHECK --interval=15s --timeout=3s --retries=4 \
