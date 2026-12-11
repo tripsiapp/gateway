@@ -26,6 +26,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
+import { createViewerGeo, VIEWER_GEO_HEADER } from './viewer-geo.mjs';
 
 const PORT = Number(process.env.PORT) || 3080;
 
@@ -160,7 +161,7 @@ export function clientOrigin(req) {
   return { ip: peer || 'unknown', viaCloudflare: false };
 }
 
-function proxy(req, res, env) {
+function proxy(req, res, env, viewerGeo) {
   const incoming = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = incoming.pathname;
 
@@ -224,6 +225,10 @@ function proxy(req, res, env) {
   if (!origin.viaCloudflare) {
     for (const name of CLOUDFLARE_CLIENT_HEADERS) delete headers[name];
   }
+  // Only the gateway writes the viewer geo context; a client-sent one never reaches a service.
+  delete headers[VIEWER_GEO_HEADER];
+  const viewerGeoHeader = viewerGeo.headerFor({ req, pathname, origin });
+  if (viewerGeoHeader) headers[VIEWER_GEO_HEADER] = viewerGeoHeader;
 
   const isStream = STREAM_PATHS.has(pathname);
   const upstreamIdleMs = isStream ? 0 : msFrom(env, 'GATEWAY_UPSTREAM_TIMEOUT_MS', 60_000);
@@ -248,6 +253,7 @@ function proxy(req, res, env) {
         agent: isTls ? upstreamAgents.https : upstreamAgents.http,
       },
       (proxyRes) => {
+        viewerGeo.observe({ req, pathname, searchParams: incoming.searchParams, statusCode: proxyRes.statusCode });
         const outHeaders = copyHeaders(proxyRes.headers);
         res.writeHead(proxyRes.statusCode || 502, outHeaders);
         proxyRes.pipe(res);
@@ -293,7 +299,8 @@ function proxy(req, res, env) {
 }
 
 export function createGatewayServer(env = process.env) {
-  const server = http.createServer((req, res) => proxy(req, res, env));
+  const viewerGeo = createViewerGeo(env);
+  const server = http.createServer((req, res) => proxy(req, res, env, viewerGeo));
   // No socket inactivity timeout: the flags SSE stays open. Requests are bounded instead by
   // headers/request timeouts, and upstream calls by GATEWAY_UPSTREAM_TIMEOUT_MS.
   server.timeout = 0;

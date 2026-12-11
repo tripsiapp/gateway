@@ -42,3 +42,11 @@ A new service needs: a route in `vercel.json`, its `*_ORIGIN` in the Vercel proj
   `GATEWAY_HEADERS_TIMEOUT_MS` (100000), `GATEWAY_REQUEST_TIMEOUT_MS` (120000),
   `GATEWAY_SHUTDOWN_GRACE_MS` (10000, drain on SIGTERM).
 - `GATEWAY_ACCESS_LOG=1` logs one JSON line per request (method, path without query, status, ms).
+- Viewer geo context for Partners offer audiences (`scripts/viewer-geo.mjs`): with
+  `GATEWAY_CONTEXT_SIGNING_KEY` set (same value in partners-api), the gateway remembers per hashed
+  bearer token the location the app last sent to `/spots|/restaurants|/hotels/home-feed` (device GPS
+  and Travel mode pin apart, `GATEWAY_AUDIENCE_LOCATION_TTL_MS`, default 30 min, in memory: one
+  container only) and sends `/partners/*` a signed `x-tripsi-viewer-geo` header. A client-sent one is
+  always dropped. `GATEWAY_IP_REGION_LOOKUP=1` + `IP_GEO_API_KEY` add the IPinfo point for viewers
+  with no observed location (background lookup, cached per IP for 1 h; failures and 429 add nothing).
+  Never logs coordinates or IPs.
