@@ -13,7 +13,11 @@ import net from 'node:net';
 export const VIEWER_GEO_HEADER = 'x-tripsi-viewer-geo';
 
 const FEED_PATHS = new Set(['/spots/home-feed', '/spot/home-feed', '/restaurants/home-feed', '/hotels/home-feed']);
-const CONTEXT_PREFIXES = ['/partners/'];
+const CONTEXT_PATHS = ['/partners', '/users/feed', '/stories', '/posts/business'];
+
+function needsContext(pathname) {
+  return CONTEXT_PATHS.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+}
 const MAX_OBSERVATIONS = 200_000;
 const MAX_IP_ENTRIES = 100_000;
 const IP_HIT_TTL_MS = 60 * 60_000;
@@ -153,7 +157,7 @@ export function createViewerGeo(env = process.env, { now = Date.now, fetchImpl =
 
     /** Signed context for routes that need it, else null. */
     headerFor({ req, pathname, origin }) {
-      if (!signingKey || !CONTEXT_PREFIXES.some((prefix) => pathname.startsWith(prefix))) return null;
+      if (!signingKey || !needsContext(pathname)) return null;
       const key = tokenKey(req);
       let seen = key ? observations.get(key) : undefined;
       if (seen && seen.expiresAt <= now()) {

@@ -71,11 +71,29 @@ test('forgets the observation after its TTL and never shares it with another tok
   assert.equal(contextFor(geo, request('t1'), c.now).devicePoint, null);
 });
 
-test('adds no context without a signing key or outside partners routes', () => {
+test('adds context to partners, unified feed, stories and business posts, and nowhere else', () => {
   const unsigned = createViewerGeo({});
   assert.equal(unsigned.headerFor({ req: request('t1'), pathname: '/partners/coupons/nearby', origin: plainOrigin }), null);
-  const signed = createViewerGeo({ GATEWAY_CONTEXT_SIGNING_KEY: KEY });
-  assert.equal(signed.headerFor({ req: request('t1'), pathname: '/spots/home-feed', origin: plainOrigin }), null);
+  const c = clock();
+  const signed = createViewerGeo({ GATEWAY_CONTEXT_SIGNING_KEY: KEY }, { now: c.now });
+  signed.observe({ req: request('t1'), pathname: '/spots/home-feed', searchParams: feedParams(PANAMA, BOQUETE), statusCode: 200 });
+  for (const pathname of [
+    '/partners/coupons/nearby',
+    '/users/feed',
+    '/users/feed/feed_abc/comments',
+    '/stories',
+    '/stories/home',
+    '/stories/branch/restaurants/r1',
+    '/posts/business',
+    '/posts/business/bpost_1',
+  ]) {
+    const ctx = verifyViewerGeo(signed.headerFor({ req: request('t1'), pathname, origin: plainOrigin }), KEY, c.now());
+    assert.ok(ctx, `expected signed viewer geo for ${pathname}`);
+    assert.deepEqual(ctx.travelPoint, { ...BOQUETE, observedAt: '2026-12-11T10:00:00.000Z' });
+  }
+  for (const pathname of ['/spots/home-feed', '/users/me', '/posts/blog', '/stories-other']) {
+    assert.equal(signed.headerFor({ req: request('t1'), pathname, origin: plainOrigin }), null, `unexpected geo for ${pathname}`);
+  }
 });
 
 test('believes the Cloudflare country only when the request came through Cloudflare', () => {
