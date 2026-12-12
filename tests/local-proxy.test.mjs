@@ -13,7 +13,7 @@ async function listen(server) {
 }
 before(async () => {
   const env = {};
-  for (const [name, key] of [['partners', 'PARTNERS_API_ORIGIN'], ['restaurants', 'RESTAURANTS_ORIGIN'], ['hotels', 'HOTELS_ORIGIN'], ['commercial', 'COMMERCIAL_API_ORIGIN'], ['rewards', 'REWARDS_ORIGIN']]) {
+  for (const [name, key] of [['partners', 'PARTNERS_API_ORIGIN'], ['restaurants', 'RESTAURANTS_ORIGIN'], ['hotels', 'HOTELS_ORIGIN'], ['commercial', 'COMMERCIAL_API_ORIGIN'], ['rewards', 'REWARDS_ORIGIN'], ['users', 'USER_MANAGEMENT_ORIGIN']]) {
     env[key] = await listen(http.createServer(async (req, res) => {
       let body = '';
       for await (const chunk of req) body += chunk;
@@ -39,6 +39,12 @@ for (const vertical of ['partners', 'restaurants', 'hotels', 'commercial', 'rewa
     });
   }
 }
+test('keeps the private profile lookup off the public gateway', async () => {
+  for (const path of ['/users/internal/users/private-ids', '/users/%69nternal/users/private-ids', '/users//internal/users/private-ids', '/users/internal/users/PRIVATE-IDS']) {
+    assert.equal((await fetch(`${gateway}${path}`)).status, 404);
+  }
+  assert.equal((await fetch(`${gateway}/users/internal/profiles`)).status, 207);
+});
 test('does not route /hotelsx to hotels', async () => { assert.equal((await fetch(`${gateway}/hotelsx`)).status, 404); });
 test('deployment routes use the same distinct origins and reject internal paths first', () => {
   const { routes } = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url)));
@@ -48,6 +54,11 @@ test('deployment routes use the same distinct origins and reject internal paths 
     const denied = routes.find((route) => new RegExp(route.src).test(`/${prefix}/internal/query`));
     assert.equal(denied.status, 404);
   }
+  const privateLookup = routes.find((route) => route.status === 404 && new RegExp(route.src).test('/users/internal/users/private-ids'));
+  assert.ok(privateLookup);
+  const encodedLookup = routes.find((route) => route.status === 404 && new RegExp(route.src).test('/users/%69nternal/users/private-ids'));
+  assert.ok(encodedLookup);
+  assert.equal(routes.find((route) => route.dest === '${USER_MANAGEMENT_ORIGIN}/users$1')?.src, '^/users(?=/|$)(.*)$');
 });
 test('sends the person\'s address in x-real-ip and drops the address headers a client makes up', async () => {
   const upstream = await listen(http.createServer((req, res) => {

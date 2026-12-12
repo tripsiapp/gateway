@@ -182,7 +182,8 @@ async function proxy(req, res, env, viewerGeo) {
     }
     normalized = new URL(normalized.replace(/\\/g, '/').replace(/\/+/g, '/'), 'http://localhost').pathname;
   } catch { normalized = '/partners/internal'; }
-  if (/^\/(partners|restaurants|hotels|commercial|stories|rewards)\/internal(?:\/|$)/i.test(normalized)) {
+  if (/^\/(partners|restaurants|hotels|commercial|stories|rewards)\/internal(?:\/|$)/i.test(normalized)
+    || /^\/users\/internal\/users\/private-ids(?:\/|$)/i.test(normalized)) {
     res.writeHead(404, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ message: 'Not found', statusCode: 404 }));
     return;
