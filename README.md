@@ -6,6 +6,8 @@ it is only rewrites (`vercel.json`) that forward each prefix (`/spots`, `/partne
 `/stories`, `/rewards`, …) to
 its service origin (`*_ORIGIN` env vars). Requests to `*/internal/*` of the business services, stories and rewards
 are rejected with 404 before routing. Yarn.
+`/users/internal/users/private-ids` is also blocked at the gateway; existing admin calls under
+`/users/internal/*` keep their authenticated route.
 
 ## Local
 

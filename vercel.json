@@ -11,6 +11,14 @@
       "status": 404
     },
     {
+      "src": "^/[uU][sS][eE][rR][sS]/+[iI][nN][tT][eE][rR][nN][aA][lL]/+[uU][sS][eE][rR][sS]/+[pP][rR][iI][vV][aA][tT][eE]-[iI][dD][sS](?:/.*)?$",
+      "status": 404
+    },
+    {
+      "src": "^/[uU][sS][eE][rR][sS](?=/|%).*%.*$",
+      "status": 404
+    },
+    {
       "src": "^/file(?=/|$)(.*)$",
       "dest": "${CDN_ORIGIN}/file$1",
       "env": ["CDN_ORIGIN"]
