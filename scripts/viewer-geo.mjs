@@ -127,17 +127,44 @@ export function createViewerGeo(env = process.env, { now = Date.now, fetchImpl =
     remember(ipPoints, ip, { point: result, expiresAt: now() + (result ? IP_HIT_TTL_MS : IP_MISS_TTL_MS) }, MAX_IP_ENTRIES);
   }
 
+  /** Starts (or joins) the lookup for `ip`; resolves once it is cached. */
+  function startLookup(ip) {
+    const cached = ipPoints.get(ip);
+    if (cached?.pending) return cached.pending;
+    const pending = lookup(ip);
+    remember(ipPoints, ip, { point: null, expiresAt: now() + IP_PENDING_TTL_MS, pending }, MAX_IP_ENTRIES);
+    return pending;
+  }
+
   /** Cached IPinfo point, or null while the first lookup runs in the background (never blocks). */
   function ipPointFor(ip) {
     if (!ipLookup || !isPublicIp(ip)) return null;
     const cached = ipPoints.get(ip);
     if (cached && cached.expiresAt > now()) return cached.point;
-    remember(ipPoints, ip, { point: null, expiresAt: now() + IP_PENDING_TTL_MS }, MAX_IP_ENTRIES);
-    void lookup(ip);
+    void startLookup(ip);
     return null;
   }
 
+  /** A home feed the app sent without GPS or Travel pin: the services center it on the IP point. */
+  function unlocatedFeed(pathname, searchParams) {
+    if (!FEED_PATHS.has(pathname) || !searchParams) return false;
+    return !point(searchParams.get('latitude'), searchParams.get('longitude'))
+      && !point(searchParams.get('searchLatitude'), searchParams.get('searchLongitude'));
+  }
+
   return {
+    /**
+     * Promise to await before `headerFor` on a home feed without GPS whose IP point is not cached
+     * yet (bounded by the lookup timeout), else null: the first feed already gets the city.
+     */
+    ready({ req, pathname, searchParams, origin }) {
+      if (!signingKey || !ipLookup || req.method !== 'GET' || !unlocatedFeed(pathname, searchParams)) return null;
+      if (!isPublicIp(origin.ip)) return null;
+      const cached = ipPoints.get(origin.ip);
+      if (cached && cached.expiresAt > now() && !cached.pending) return null;
+      return startLookup(origin.ip);
+    },
+
     /** Call with the upstream status once a response arrives. */
     observe({ req, pathname, searchParams, statusCode }) {
       if (!signingKey || req.method !== 'GET' || !FEED_PATHS.has(pathname)) return;
@@ -162,15 +189,25 @@ export function createViewerGeo(env = process.env, { now = Date.now, fetchImpl =
     },
 
     /** Signed context for routes that need it, else null. */
-    headerFor({ req, pathname, origin }) {
-      if (!signingKey || !needsContext(pathname)) return null;
+    headerFor({ req, pathname, searchParams, origin }) {
+      if (!signingKey) return null;
+      const ipCountry = () => (origin.viaCloudflare ? countryCode(req.headers['cf-ipcountry']) : null);
+      // A feed without a point never uses an earlier observation: only the IP decides.
+      if (unlocatedFeed(pathname, searchParams)) {
+        const ipCountryCode = ipCountry();
+        return signViewerGeo({
+          v: 1, iat: now(), devicePoint: null, travelPoint: null,
+          countryCode: ipCountryCode, ipCountryCode, ipPoint: ipPointFor(origin.ip),
+        }, signingKey);
+      }
+      if (!needsContext(pathname)) return null;
       const key = tokenKey(req);
       let seen = key ? observations.get(key) : undefined;
       if (seen && seen.expiresAt <= now()) {
         observations.delete(key);
         seen = undefined;
       }
-      const ipCountryCode = origin.viaCloudflare ? countryCode(req.headers['cf-ipcountry']) : null;
+      const ipCountryCode = ipCountry();
       return signViewerGeo({
         v: 1,
         iat: now(),

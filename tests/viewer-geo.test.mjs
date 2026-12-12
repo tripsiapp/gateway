@@ -196,3 +196,27 @@ test('gateway: a feed response feeds the context partners-api receives, and a cl
   const stripped = await fetch(`${unsigned}/partners/coupons/nearby`, { headers: { [VIEWER_GEO_HEADER]: 'forged' } });
   assert.equal((await stripped.json()).geo, null);
 });
+
+test('home feed without GPS: waits for the IP point and signs only the IP context', async () => {
+  const fetchImpl = async () => new Response(JSON.stringify({ loc: '8.7800,-82.4400' }), { status: 200 });
+  const c = clock();
+  const geo = createViewerGeo({ GATEWAY_CONTEXT_SIGNING_KEY: KEY, IP_GEO_API_KEY: 'k', GATEWAY_IP_REGION_LOOKUP: '1' }, { now: c.now, fetchImpl });
+  const origin = { ip: '1.2.3.4', viaCloudflare: true };
+  const req = request('t1', { 'cf-ipcountry': 'PA' });
+  // An earlier GPS feed must not leak into a feed sent without GPS.
+  geo.observe({ req, pathname: '/spots/home-feed', searchParams: feedParams(PANAMA), statusCode: 200 });
+  const input = { req, pathname: '/spots/home-feed', searchParams: new URLSearchParams({ limitPerSection: '12' }), origin };
+  const wait = geo.ready(input);
+  assert.ok(wait);
+  await wait;
+  assert.equal(geo.ready(input), null);
+  const ctx = verifyViewerGeo(geo.headerFor(input), KEY, c.now());
+  assert.deepEqual(ctx.ipPoint, BOQUETE);
+  assert.equal(ctx.devicePoint, null);
+  assert.equal(ctx.travelPoint, null);
+  assert.equal(ctx.countryCode, 'PA');
+
+  const withGps = { ...input, searchParams: feedParams(PANAMA) };
+  assert.equal(geo.ready(withGps), null);
+  assert.equal(geo.headerFor(withGps), null);
+});
