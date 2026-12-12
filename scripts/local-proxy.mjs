@@ -161,7 +161,7 @@ export function clientOrigin(req) {
   return { ip: peer || 'unknown', viaCloudflare: false };
 }
 
-function proxy(req, res, env, viewerGeo) {
+async function proxy(req, res, env, viewerGeo) {
   const incoming = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = incoming.pathname;
 
@@ -227,7 +227,10 @@ function proxy(req, res, env, viewerGeo) {
   }
   // Only the gateway writes the viewer geo context; a client-sent one never reaches a service.
   delete headers[VIEWER_GEO_HEADER];
-  const viewerGeoHeader = viewerGeo.headerFor({ req, pathname, origin });
+  const geoInput = { req, pathname, searchParams: incoming.searchParams, origin };
+  const geoReady = viewerGeo.ready(geoInput);
+  if (geoReady) await geoReady;
+  const viewerGeoHeader = viewerGeo.headerFor(geoInput);
   if (viewerGeoHeader) headers[VIEWER_GEO_HEADER] = viewerGeoHeader;
 
   const isStream = STREAM_PATHS.has(pathname);
@@ -300,7 +303,12 @@ function proxy(req, res, env, viewerGeo) {
 
 export function createGatewayServer(env = process.env) {
   const viewerGeo = createViewerGeo(env);
-  const server = http.createServer((req, res) => proxy(req, res, env, viewerGeo));
+  const server = http.createServer((req, res) => {
+    proxy(req, res, env, viewerGeo).catch((err) => {
+      console.error('[gateway] proxy failed', err);
+      if (!res.headersSent) sendJson(res, 502, 'Bad gateway');
+    });
+  });
   // No socket inactivity timeout: the flags SSE stays open. Requests are bounded instead by
   // headers/request timeouts, and upstream calls by GATEWAY_UPSTREAM_TIMEOUT_MS.
   server.timeout = 0;
