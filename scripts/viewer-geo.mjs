@@ -5,7 +5,8 @@
  * bearer token (hashed), the location the app last sent to a home feed and forwards it to
  * partners-api as a signed header. The device GPS (`latitude`/`longitude`) and the Travel mode
  * pin (`searchLatitude`/`searchLongitude`) are kept apart: the pin may show an offer, only the
- * device point may claim one. Nothing here is logged.
+ * device point may claim one. A feed request without GPS keeps only the pin, and one with neither
+ * clears the observation so the IP decides. Nothing here is logged.
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import net from 'node:net';
@@ -143,12 +144,17 @@ export function createViewerGeo(env = process.env, { now = Date.now, fetchImpl =
       if (!statusCode || statusCode < 200 || statusCode >= 300) return;
       if (searchParams.get('purpose') === 'map') return;
       const key = tokenKey(req);
+      if (!key) return;
       const device = point(searchParams.get('latitude'), searchParams.get('longitude'));
-      if (!key || !device) return;
+      const travel = point(searchParams.get('searchLatitude'), searchParams.get('searchLongitude'));
+      if (!device && !travel) {
+        observations.delete(key);
+        return;
+      }
       const at = now();
       remember(observations, key, {
         device,
-        travel: point(searchParams.get('searchLatitude'), searchParams.get('searchLongitude')),
+        travel,
         countryCode: countryCode(searchParams.get('countryCode')),
         observedAt: new Date(at).toISOString(),
         expiresAt: at + ttlMs,
@@ -168,7 +174,7 @@ export function createViewerGeo(env = process.env, { now = Date.now, fetchImpl =
       return signViewerGeo({
         v: 1,
         iat: now(),
-        devicePoint: seen ? { ...seen.device, observedAt: seen.observedAt } : null,
+        devicePoint: seen?.device ? { ...seen.device, observedAt: seen.observedAt } : null,
         travelPoint: seen?.travel ? { ...seen.travel, observedAt: seen.observedAt } : null,
         countryCode: seen?.countryCode ?? ipCountryCode,
         ipCountryCode,

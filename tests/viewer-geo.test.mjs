@@ -120,6 +120,24 @@ async function settle() {
   for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
+test('without GPS keeps the Travel pin only, and a feed with neither clears the observation', () => {
+  const c = clock();
+  const geo = createViewerGeo({ GATEWAY_CONTEXT_SIGNING_KEY: KEY }, { now: c.now });
+  geo.observe({ req: request('t1'), pathname: '/spots/home-feed', searchParams: feedParams(PANAMA), statusCode: 200 });
+  const pinOnly = new URLSearchParams({ countryCode: 'PA', searchLatitude: String(BOQUETE.latitude), searchLongitude: String(BOQUETE.longitude) });
+  geo.observe({ req: request('t1'), pathname: '/restaurants/home-feed', searchParams: pinOnly, statusCode: 200 });
+  let ctx = contextFor(geo, request('t1'), c.now);
+  assert.equal(ctx.devicePoint, null);
+  assert.deepEqual(ctx.travelPoint, { ...BOQUETE, observedAt: '2026-12-11T10:00:00.000Z' });
+  assert.equal(ctx.countryCode, 'PA');
+
+  geo.observe({ req: request('t1'), pathname: '/hotels/home-feed', searchParams: new URLSearchParams(), statusCode: 200 });
+  ctx = contextFor(geo, request('t1'), c.now, { ip: '127.0.0.1', viaCloudflare: false });
+  assert.equal(ctx.devicePoint, null);
+  assert.equal(ctx.travelPoint, null);
+  assert.equal(ctx.countryCode, null);
+});
+
 test('IP point: off by default, looked up in the background, cached, and empty on failure', async () => {
   const calls = [];
   const fetchImpl = async (url) => {
