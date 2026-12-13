@@ -40,7 +40,7 @@ for (const vertical of ['partners', 'restaurants', 'hotels', 'commercial', 'rewa
   }
 }
 test('keeps the private profile lookup off the public gateway', async () => {
-  for (const path of ['/users/internal/users/private-ids', '/users/%69nternal/users/private-ids', '/users//internal/users/private-ids', '/users/internal/users/PRIVATE-IDS']) {
+  for (const path of ['/users/internal/users/private-ids', '/users/%69nternal/users/private-ids', '/users//internal/users/private-ids', '/users/internal/users/PRIVATE-IDS', '/users/internal/users/content-access', '/users/internal/users/Stats']) {
     assert.equal((await fetch(`${gateway}${path}`)).status, 404);
   }
   assert.equal((await fetch(`${gateway}/users/internal/profiles`)).status, 207);
@@ -58,6 +58,9 @@ test('deployment routes use the same distinct origins and reject internal paths 
   assert.ok(privateLookup);
   const encodedLookup = routes.find((route) => route.status === 404 && new RegExp(route.src).test('/users/%69nternal/users/private-ids'));
   assert.ok(encodedLookup);
+  for (const path of ['/users/internal/users/content-access', '/users/internal/users/stats']) {
+    assert.ok(routes.find((route) => route.status === 404 && new RegExp(route.src).test(path)), path);
+  }
   assert.equal(routes.find((route) => route.dest === '${USER_MANAGEMENT_ORIGIN}/users$1')?.src, '^/users(?=/|$)(.*)$');
 });
 test('sends the person\'s address in x-real-ip and drops the address headers a client makes up', async () => {
