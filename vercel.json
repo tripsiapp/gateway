@@ -11,7 +11,7 @@
       "status": 404
     },
     {
-      "src": "^/[uU][sS][eE][rR][sS]/+[iI][nN][tT][eE][rR][nN][aA][lL]/+[uU][sS][eE][rR][sS]/+[pP][rR][iI][vV][aA][tT][eE]-[iI][dD][sS](?:/.*)?$",
+      "src": "^/[uU][sS][eE][rR][sS]/+[iI][nN][tT][eE][rR][nN][aA][lL]/+[uU][sS][eE][rR][sS]/+(?:[pP][rR][iI][vV][aA][tT][eE]-[iI][dD][sS]|[cC][oO][nN][tT][eE][nN][tT]-[aA][cC][cC][eE][sS][sS]|[sS][tT][aA][tT][sS])(?:/.*)?$",
       "status": 404
     },
     {
